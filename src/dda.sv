@@ -71,13 +71,21 @@ module tt_um_franktype_dda #(
 
   // cameraX = fixed_mul(2*FRACTION_DIVISOR, fixed_div(INT2FIXED(col), INT2FIXED(H_DISPLAY))) - FRACTION_DIVISOR;
   logic signed[31:0] cameraX_f;
+  logic unsigned[15:0] camera_acc;
+  logic unsigned[2:0] camera_mod;
   logic signed[31:0] rayDirX_f, rayDirY_f;
-  assign cameraX_f = fixed_mul(
-                        2 * FRACTION_DIVISOR,
-                        fixed_div(col <<< FRACTION_BITS, 32'(H_DISPLAY) <<< FRACTION_BITS)
-                      ) - FRACTION_DIVISOR;
-  //fixed_point_t rayDirX = fixed_add(dirX, fixed_mul(planeX, cameraX));
-  //fixed_point_t rayDirY = fixed_add(dirY, fixed_mul(planeY, cameraX));
+
+  assign cameraX_f = (32'(camera_acc) <<< 1) - FRACTION_DIVISOR;
+  //assign cameraX_f = fixed_mul(
+  //                      2 * FRACTION_DIVISOR,
+  //                      fixed_div(col <<< FRACTION_BITS, 32'(H_DISPLAY) <<< FRACTION_BITS)
+  //                    ) - FRACTION_DIVISOR;
+  // This is correct but takes too much space for a division
+  // Instead, we know we are going across our screen for 640 columns with
+  // 2**16. From -1.0 to 1.0. So instead we we divide this and add 102.4
+  // Adding 102 and 103 every 5
+  
+
   assign rayDirX_f = dirX_f + fixed_mul(planeX_f, cameraX_f);
   assign rayDirY_f = dirY_f + fixed_mul(planeY_f, cameraX_f);
 
@@ -182,6 +190,8 @@ module tt_um_franktype_dda #(
       sideDistY_f  <= 0;
       side         <= 0;
       tile_latched <= 0;
+      camera_acc   <= 0;
+      camera_mod   <= 0;
     end else begin
       state <= next_state;
       case (state)
@@ -238,7 +248,15 @@ module tt_um_franktype_dda #(
           tile_latched <= ui_in[3:0];
         end
         RESULT4: begin
-          col <= (col == 32'(H_DISPLAY) - 1) ? 0 : col + 1;
+          if (col == H_DISPLAY-1) begin
+            col <= 0;
+            camera_acc <= 0;
+            camera_mod <= 0;
+          end else begin
+            col <= col + 1;
+            camera_acc <= camera_acc + ((camera_mod == 2 || camera_mod == 4) ? 16'd103 : 16'd102);
+            camera_mod <= (camera_mod == 3'd5) ? 0: camera_mod + 1;
+          end
         end
         default: ; // MAP_REQ_X/Y, CHECK_HIT, RESULT0-3 : nothing to register
       endcase
