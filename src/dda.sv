@@ -73,7 +73,8 @@ module tt_um_franktype_dda #(
   logic signed[15:0] cameraX_f;
   logic unsigned[8:0] camera_acc; // ranges 0..256 (FRACTION_DIVISOR), needs 9 bits
   logic unsigned[2:0] camera_mod;
-  logic signed[15:0] rayDirX_f, rayDirY_f;
+  logic signed[15:0] rayDirX_f;
+  logic signed[15:0] rayDirY_f;
 
   assign cameraX_f = (16'(camera_acc) <<< 1) - FRACTION_DIVISOR;
   //assign cameraX_f = fixed_mul(
@@ -84,10 +85,6 @@ module tt_um_franktype_dda #(
   // Instead, we know we are going across our screen for 640 columns with
   // 2**16. From -1.0 to 1.0. So instead we we divide this and add 102.4
   // Adding 102 and 103 every 5
-  
-
-  assign rayDirX_f = dirX_f + fixed_mul(planeX_f, cameraX_f);
-  assign rayDirY_f = dirY_f + fixed_mul(planeY_f, cameraX_f);
 
   // 9 bits signed: the fixed-point format only ever gives us 8 bits of
   // whole-number player/map position (Q8.8), +1 bit of headroom for the
@@ -125,6 +122,14 @@ module tt_um_franktype_dda #(
     .done(div_done)
   );
 
+  // shared multiplier for rayDirX_f (during RAYDIR_X) and sideDistX_f (RAY_INIT)
+  logic signed[15:0] mulX_a, mulX_b, mulX_result;
+  assign mulX_result = fixed_mul(mulX_a, mulX_b);
+  // shared multiplier for rayDirY_f (during DIV_X) and sideDistY_f (RAY_INIT)
+  logic signed[15:0] mulY_a, mulY_b, mulY_result;
+  assign mulY_result = fixed_mul(mulY_a, mulY_b);
+  // mulX_a/mulX_b/mulY_a/mulY_b assigns are below, right after `state` is declared.
+
   // what direction to step in x or y-direction - just the sign, since
   // the magnitude is always 1.
   logic stepX_neg, stepY_neg;
@@ -144,6 +149,7 @@ module tt_um_franktype_dda #(
   // FSM mixed of logic input and a DDA Ray
   typedef enum logic[3:0] {
     IDLE, POS_LOAD,
+    RAYDIR_X,
     DIV_X, DIV_X_WAIT, DIV_Y, DIV_Y_WAIT,
     RAY_INIT, SHOOT,
     MAP_REQ_X, MAP_REQ_Y, CHECK_HIT,
@@ -153,6 +159,17 @@ module tt_um_franktype_dda #(
 
   assign div_b     = (state == DIV_Y || state == DIV_Y_WAIT) ? rayDirY_f : rayDirX_f;
   assign div_start = (state == DIV_X) || (state == DIV_Y);
+
+  // Just have 2 multiplier units to reduce multiplier units
+  assign mulX_a = (state == RAYDIR_X) ? planeX_f :
+                  (rayDirX_f < 0) ? posX_f - cast_int2fix(mapX_init)
+                                  : cast_int2fix(mapX_init + 1) - posX_f;
+  assign mulX_b = (state == RAYDIR_X) ? cameraX_f : deltaDistX_f;
+
+  assign mulY_a = (state == DIV_X) ? planeY_f :
+                  (rayDirY_f < 0) ? posY_f - cast_int2fix(mapY_init)
+                                  : cast_int2fix(mapY_init + 1) - posY_f;
+  assign mulY_b = (state == DIV_X) ? cameraX_f : deltaDistY_f;
 
   logic map_req, result_valid;
   assign map_req      = (state == MAP_REQ_X) || (state == MAP_REQ_Y);
@@ -166,8 +183,9 @@ module tt_um_franktype_dda #(
 
   always_comb begin
     case (state)
-      IDLE:      next_state = state_t'(pos_load ? POS_LOAD : DIV_X);
+      IDLE:      next_state = state_t'(pos_load ? POS_LOAD : RAYDIR_X);
       POS_LOAD:  next_state = state_t'((load_cnt == 3'd7) ? IDLE : POS_LOAD);
+      RAYDIR_X:   next_state = DIV_X;
       DIV_X:      next_state = DIV_X_WAIT;
       DIV_X_WAIT: next_state = state_t'(div_done ? DIV_Y : DIV_X_WAIT);
       DIV_Y:      next_state = DIV_Y_WAIT;
@@ -179,7 +197,7 @@ module tt_um_franktype_dda #(
       SHOOT:     next_state = MAP_REQ_X;
       RESULT0:   next_state = RESULT1;
       RESULT1:   next_state = RESULT2;
-      RESULT2:   next_state = state_t'((col == H_DISPLAY - 1) ? IDLE : DIV_X);
+      RESULT2:   next_state = state_t'((col == H_DISPLAY - 1) ? IDLE : RAYDIR_X);
       default:   next_state = IDLE;
     endcase
   end
@@ -205,6 +223,8 @@ module tt_um_franktype_dda #(
       posY_f       <= 0;
       dirX_f       <= 0;
       dirY_f       <= 0;
+      rayDirX_f    <= 0;
+      rayDirY_f    <= 0;
       col          <= 0;
       mapX         <= 0;
       mapY         <= 0;
@@ -238,6 +258,12 @@ module tt_um_franktype_dda #(
             default: ;
           endcase
         end
+        RAYDIR_X: begin
+          rayDirX_f <= dirX_f + mulX_result;
+        end
+        DIV_X: begin
+          rayDirY_f <= dirY_f + mulY_result;
+        end
         DIV_X_WAIT: begin
           if (div_done) deltaDistX_f <= fixed_abs(div_q);
         end
@@ -247,12 +273,8 @@ module tt_um_franktype_dda #(
         RAY_INIT: begin
           mapX <= 9'(mapX_init);
           mapY <= 9'(mapY_init);
-          sideDistX_f <= fixed_mul(
-                            (rayDirX_f < 0) ? posX_f - cast_int2fix(mapX_init) : cast_int2fix(mapX_init + 1) - posX_f
-                            , deltaDistX_f);
-          sideDistY_f <= fixed_mul(
-                            (rayDirY_f < 0) ? posY_f - cast_int2fix(mapY_init) : cast_int2fix(mapY_init + 1) - posY_f
-                            , deltaDistY_f);
+          sideDistX_f <= mulX_result;
+          sideDistY_f <= mulY_result;
           side <= 0;
         end
         SHOOT: begin
@@ -280,7 +302,7 @@ module tt_um_franktype_dda #(
             camera_mod <= (camera_mod == 3'd4) ? 0: camera_mod + 1;
           end
         end
-        default: ; // DIV_X/Y, MAP_REQ_X/Y, RESULT0-1 : nothing to register
+        default: ; // DIV_Y, MAP_REQ_X/Y, RESULT0-1 : nothing to register
       endcase
     end
   end
