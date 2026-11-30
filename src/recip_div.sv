@@ -10,6 +10,10 @@
 // dance on the numerator collapse to nothing: no sign_a, no mag_a
 // conditional-negate, no XOR to combine two signs - the dividend is
 // always the same fixed bit pattern and the result's sign is just b's.
+//
+// b itself is also narrower than it looks: see the DIVISOR_BITS comment
+// below - |b| must stay within dda.sv's real rayDir range (+-1.67ish),
+// not the full WIDTH-bit range, or it silently wraps.
 module recip_div #(
   parameter int WIDTH = 16,
   parameter int FRACTION_BITS = 8
@@ -31,15 +35,26 @@ module recip_div #(
   // directly when that one bit should appear, via a plain comparison.
   localparam int NUMERATOR_BIT_POS = 2*FRACTION_BITS;
 
+  // dda.sv's one real caller only ever passes rayDirX_f/rayDirY_f here,
+  // which is bounded to roughly +-1.67 in this Q8.8 format (a unit
+  // direction component, +-1.0, plus the camera plane's contribution,
+  // +-0.664 at the screen edges) - about 426 max magnitude, not the full
+  // WIDTH-bit range. The divisor's own datapath (not the quotient, which
+  // still needs the full WIDTH bits since 1/b can blow up) is sized to
+  // that bound instead of WIDTH.
+  localparam int DIVISOR_BITS = 9;
+
   logic sign_b;
-  logic unsigned [WIDTH-1:0] mag_b;
-  assign sign_b = b[WIDTH-1];
-  assign mag_b  = sign_b ? -b : b;
+  logic unsigned [WIDTH-1:0] mag_b_full;
+  logic unsigned [DIVISOR_BITS-1:0] mag_b;
+  assign sign_b     = b[WIDTH-1];
+  assign mag_b_full = sign_b ? -b : b;
+  assign mag_b      = mag_b_full[DIVISOR_BITS-1:0];
 
   logic result_sign;
   logic unsigned [DIVW-1:0] quotient_reg;
-  logic unsigned [WIDTH:0]  mag_b_reg;
-  logic signed   [WIDTH+1:0] R;
+  logic unsigned [DIVISOR_BITS:0]   mag_b_reg;
+  logic signed   [DIVISOR_BITS+1:0] R;
   logic [$clog2(DIVW)-1:0] bit_cnt;
 
   logic incoming_bit;
@@ -47,9 +62,9 @@ module recip_div #(
 
   // one division step: bring down the next dividend bit, try subtracting
   // the divisor - restore (undo) if that went negative.
-  logic signed [WIDTH+1:0] shifted_R;
-  logic signed [WIDTH+1:0] trial;
-  assign shifted_R = (R <<< 1) | {{(WIDTH+1){1'b0}}, incoming_bit};
+  logic signed [DIVISOR_BITS+1:0] shifted_R;
+  logic signed [DIVISOR_BITS+1:0] trial;
+  assign shifted_R = (R <<< 1) | {{(DIVISOR_BITS+1){1'b0}}, incoming_bit};
   assign trial = shifted_R - {1'b0, mag_b_reg};
 
   // apply the sign back and saturate, same policy as fixed_div

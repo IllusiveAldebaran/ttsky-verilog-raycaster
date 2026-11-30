@@ -12,6 +12,7 @@
 // registered outputs, strobed by `done`, for a downstream drawing module.
 `include "fixed.sv"
 `include "recip_div.sv"
+`include "seq_mul.sv"
 
 module tt_um_franktype_dda #(
   parameter H_DISPLAY = 640, // DO NOT CHANGE THESE. These will be synthesized in hw
@@ -125,24 +126,24 @@ module tt_um_franktype_dda #(
     .done(div_done)
   );
 
-  // one multiplier shared between sideDistX_f and sideDistY_f's RAY_INIT
-  // setup - split across RAY_INIT/RAY_INIT2 since they can't both use it
-  // in the same cycle anymore.
+  // one sequential multiplier shared between sideDistX_f and sideDistY_f's
+  // RAY_INIT setup - split across RAY_INIT/RAY_INIT2 (each now with its own
+  // _WAIT state since the multiply itself takes 2 cycles) since they can't
+  // both use it in the same cycle anymore.
   logic signed[15:0] raySharedMul_a, raySharedMul_b, raySharedMul_result;
-  assign raySharedMul_result = fixed_mul(raySharedMul_a, raySharedMul_b);
-  // raySharedMul_a/raySharedMul_b assigns are below, right after `state` is declared.
+  logic raySharedMul_start, raySharedMul_done;
+  logic raySharedMul_rst_n;
+  assign raySharedMul_rst_n = rst_n && ena;
 
-  // the X/Y operand itself doesn't depend on recip_div at all - it's ready
-  // as soon as pos_load/rayDir are set, so it's latched one cycle early
-  // (during DIV_X/DIV_Y) instead of being computed combinationally in the
-  // same cycle as the multiply. That keeps the long cast/subtract/mux
-  // chain out of RAY_INIT/RAY_INIT2's critical path.
-  logic signed[15:0] rayOperandX, rayOperandY;
-  logic signed[15:0] rayOperandX_reg, rayOperandY_reg;
-  assign rayOperandX = (rayDirX_f < 0) ? posX_f - cast_int2fix(mapX_init)
-                                        : cast_int2fix(mapX_init + 1) - posX_f;
-  assign rayOperandY = (rayDirY_f < 0) ? posY_f - cast_int2fix(mapY_init)
-                                        : cast_int2fix(mapY_init + 1) - posY_f;
+  seq_mul #(.WIDTH(16), .FRACTION_BITS(FRACTION_BITS)) u_seq_mul (
+    .clk(clk), .rst_n(raySharedMul_rst_n),
+    .start(raySharedMul_start),
+    .a(raySharedMul_a),
+    .b(raySharedMul_b),
+    .product(raySharedMul_result),
+    .done(raySharedMul_done)
+  );
+  // raySharedMul_a/raySharedMul_b/raySharedMul_start assigns are below, right after `state` is declared.
 
   // what direction to step in x or y-direction - just the sign, since
   // the magnitude is always 1.
@@ -161,10 +162,10 @@ module tt_um_franktype_dda #(
   assign mapY_init = cast_fix2int(posY_f);
 
   // FSM mixed of logic input and a DDA Ray
-  typedef enum logic[3:0] {
+  typedef enum logic[4:0] {
     IDLE, POS_LOAD,
     DIV_X, DIV_X_WAIT, DIV_Y, DIV_Y_WAIT,
-    RAY_INIT, RAY_INIT2, SHOOT,
+    RAY_INIT, RAY_INIT_WAIT, RAY_INIT2, RAY_INIT2_WAIT, SHOOT,
     MAP_REQ_X, MAP_REQ_Y, CHECK_HIT,
     RESULT0, RESULT1, RESULT2
   } state_t;
@@ -173,8 +174,13 @@ module tt_um_franktype_dda #(
   assign div_b     = (state == DIV_Y || state == DIV_Y_WAIT) ? rayDirY_f : rayDirX_f;
   assign div_start = (state == DIV_X) || (state == DIV_Y);
 
-  assign raySharedMul_a = (state == RAY_INIT) ? rayOperandX_reg : rayOperandY_reg;
-  assign raySharedMul_b = (state == RAY_INIT) ? deltaDistX_f : deltaDistY_f;
+  assign raySharedMul_a = (state == RAY_INIT || state == RAY_INIT_WAIT) ?
+                            ((rayDirX_f < 0) ? posX_f - cast_int2fix(mapX_init)
+                                              : cast_int2fix(mapX_init + 1) - posX_f) :
+                            ((rayDirY_f < 0) ? posY_f - cast_int2fix(mapY_init)
+                                              : cast_int2fix(mapY_init + 1) - posY_f);
+  assign raySharedMul_b = (state == RAY_INIT || state == RAY_INIT_WAIT) ? deltaDistX_f : deltaDistY_f;
+  assign raySharedMul_start = (state == RAY_INIT) || (state == RAY_INIT2);
 
   logic map_req, result_valid;
   assign map_req      = (state == MAP_REQ_X) || (state == MAP_REQ_Y);
@@ -194,8 +200,10 @@ module tt_um_franktype_dda #(
       DIV_X_WAIT: next_state = state_t'(div_done ? DIV_Y : DIV_X_WAIT);
       DIV_Y:      next_state = DIV_Y_WAIT;
       DIV_Y_WAIT: next_state = state_t'(div_done ? RAY_INIT : DIV_Y_WAIT);
-      RAY_INIT:  next_state = RAY_INIT2;
-      RAY_INIT2: next_state = MAP_REQ_X;
+      RAY_INIT:       next_state = RAY_INIT_WAIT;
+      RAY_INIT_WAIT:  next_state = state_t'(raySharedMul_done ? RAY_INIT2 : RAY_INIT_WAIT);
+      RAY_INIT2:      next_state = RAY_INIT2_WAIT;
+      RAY_INIT2_WAIT: next_state = state_t'(raySharedMul_done ? MAP_REQ_X : RAY_INIT2_WAIT);
       MAP_REQ_X: next_state = MAP_REQ_Y;
       MAP_REQ_Y: next_state = CHECK_HIT;
       CHECK_HIT: next_state = state_t'((ui_in[3:0] != 0) ? RESULT0 : SHOOT); // ui_in[3:0] is stored in tile_latch one cycle later
@@ -239,8 +247,6 @@ module tt_um_franktype_dda #(
       tile_latched <= 0;
       camera_acc   <= 0;
       camera_mod   <= 0;
-      rayOperandX_reg <= 0;
-      rayOperandY_reg <= 0;
     end else begin
       state <= next_state;
       case (state)
@@ -263,14 +269,8 @@ module tt_um_franktype_dda #(
             default: ;
           endcase
         end
-        DIV_X: begin
-          rayOperandX_reg <= rayOperandX;
-        end
         DIV_X_WAIT: begin
           if (div_done) deltaDistX_f <= fixed_abs(div_q);
-        end
-        DIV_Y: begin
-          rayOperandY_reg <= rayOperandY;
         end
         DIV_Y_WAIT: begin
           if (div_done) deltaDistY_f <= fixed_abs(div_q);
@@ -278,11 +278,13 @@ module tt_um_franktype_dda #(
         RAY_INIT: begin
           mapX <= 9'(mapX_init);
           mapY <= 9'(mapY_init);
-          sideDistX_f <= raySharedMul_result;
           side <= 0;
         end
-        RAY_INIT2: begin
-          sideDistY_f <= raySharedMul_result;
+        RAY_INIT_WAIT: begin
+          if (raySharedMul_done) sideDistX_f <= raySharedMul_result;
+        end
+        RAY_INIT2_WAIT: begin
+          if (raySharedMul_done) sideDistY_f <= raySharedMul_result;
         end
         SHOOT: begin
           if (sideDistX_f < sideDistY_f) begin
@@ -309,7 +311,7 @@ module tt_um_franktype_dda #(
             camera_mod <= (camera_mod == 3'd4) ? 0: camera_mod + 1;
           end
         end
-        default: ; // DIV_X/Y, MAP_REQ_X/Y, RESULT0-1 : nothing to register
+        default: ; // DIV_X/Y, RAY_INIT2, MAP_REQ_X/Y, RESULT0-1 : nothing to register
       endcase
     end
   end
