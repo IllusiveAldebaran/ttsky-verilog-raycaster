@@ -13,8 +13,7 @@
 `include "fixed.sv"
 `include "recip_div.sv"
 
-//module tt_um_franktype_dda 
-module dda #(
+module tt_um_franktype_dda #(
   parameter H_DISPLAY = 640, // DO NOT CHANGE THESE. These will be synthesized in hw
   parameter V_DISPLAY = 480 //  if you changed these then you must not be using the tiny tapeout
 )(
