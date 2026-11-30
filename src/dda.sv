@@ -39,7 +39,6 @@ module tt_um_franktype_dda #(
 
   //timeunit 1ns;
   //timeprecision 1ns;
-
   localparam int FRACTION_BITS = 8;
   localparam logic signed[15:0] FRACTION_DIVISOR = 16'h0100;
   localparam logic signed[15:0] planeZ_f = (1 << FRACTION_BITS) / 2;
@@ -137,7 +136,7 @@ module tt_um_franktype_dda #(
   // new thing we're using to keep track of ray walk state
   logic unsigned[3:0] tile_latched;
 
-  // whether worldMap[mapX][mapY] was a wall tile, valid one cycle after CHECK_HIT
+  // whether worldMap[mapX][mapY] was a wall tile, latched during CHECK_HIT
 
   assign mapX_init = cast_fix2int(posX_f);
   assign mapY_init = cast_fix2int(posY_f);
@@ -147,7 +146,7 @@ module tt_um_franktype_dda #(
     IDLE, POS_LOAD,
     DIV_X, DIV_X_WAIT, DIV_Y, DIV_Y_WAIT,
     RAY_INIT, SHOOT,
-    MAP_REQ_X, MAP_REQ_Y, MAP_WAIT, CHECK_HIT,
+    MAP_REQ_X, MAP_REQ_Y, CHECK_HIT,
     RESULT0, RESULT1, RESULT2
   } state_t;
   state_t state, next_state;
@@ -173,13 +172,12 @@ module tt_um_franktype_dda #(
       DIV_Y_WAIT: next_state = state_t'(div_done ? RAY_INIT : DIV_Y_WAIT);
       RAY_INIT:  next_state = MAP_REQ_X;
       MAP_REQ_X: next_state = MAP_REQ_Y;
-      MAP_REQ_Y: next_state = MAP_WAIT;
-      MAP_WAIT:  next_state = CHECK_HIT;
-      CHECK_HIT: next_state = state_t'((tile_latched != 0) ? RESULT0 : SHOOT);
+      MAP_REQ_Y: next_state = CHECK_HIT;
+      CHECK_HIT: next_state = state_t'((ui_in[3:0] != 0) ? RESULT0 : SHOOT); // ui_in[3:0] is stored in tile_latch one cycle later
       SHOOT:     next_state = MAP_REQ_X;
       RESULT0:   next_state = RESULT1;
       RESULT1:   next_state = RESULT2;
-      RESULT2:   next_state = IDLE;
+      RESULT2:   next_state = state_t'((col == H_DISPLAY - 1) ? IDLE : DIV_X);
       default:   next_state = IDLE;
     endcase
   end
@@ -266,7 +264,7 @@ module tt_um_franktype_dda #(
             side <= 1;
           end
         end
-        MAP_WAIT: begin
+        CHECK_HIT: begin
           tile_latched <= ui_in[3:0];
         end
         RESULT2: begin
@@ -280,7 +278,7 @@ module tt_um_franktype_dda #(
             camera_mod <= (camera_mod == 3'd4) ? 0: camera_mod + 1;
           end
         end
-        default: ; // DIV_X/Y, MAP_REQ_X/Y, CHECK_HIT, RESULT0-1 : nothing to register
+        default: ; // DIV_X/Y, MAP_REQ_X/Y, RESULT0-1 : nothing to register
       endcase
     end
   end
