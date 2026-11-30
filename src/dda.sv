@@ -132,6 +132,18 @@ module tt_um_franktype_dda #(
   assign raySharedMul_result = fixed_mul(raySharedMul_a, raySharedMul_b);
   // raySharedMul_a/raySharedMul_b assigns are below, right after `state` is declared.
 
+  // the X/Y operand itself doesn't depend on recip_div at all - it's ready
+  // as soon as pos_load/rayDir are set, so it's latched one cycle early
+  // (during DIV_X/DIV_Y) instead of being computed combinationally in the
+  // same cycle as the multiply. That keeps the long cast/subtract/mux
+  // chain out of RAY_INIT/RAY_INIT2's critical path.
+  logic signed[15:0] rayOperandX, rayOperandY;
+  logic signed[15:0] rayOperandX_reg, rayOperandY_reg;
+  assign rayOperandX = (rayDirX_f < 0) ? posX_f - cast_int2fix(mapX_init)
+                                        : cast_int2fix(mapX_init + 1) - posX_f;
+  assign rayOperandY = (rayDirY_f < 0) ? posY_f - cast_int2fix(mapY_init)
+                                        : cast_int2fix(mapY_init + 1) - posY_f;
+
   // what direction to step in x or y-direction - just the sign, since
   // the magnitude is always 1.
   logic stepX_neg, stepY_neg;
@@ -161,11 +173,7 @@ module tt_um_franktype_dda #(
   assign div_b     = (state == DIV_Y || state == DIV_Y_WAIT) ? rayDirY_f : rayDirX_f;
   assign div_start = (state == DIV_X) || (state == DIV_Y);
 
-  assign raySharedMul_a = (state == RAY_INIT) ?
-                            ((rayDirX_f < 0) ? posX_f - cast_int2fix(mapX_init)
-                                              : cast_int2fix(mapX_init + 1) - posX_f) :
-                            ((rayDirY_f < 0) ? posY_f - cast_int2fix(mapY_init)
-                                              : cast_int2fix(mapY_init + 1) - posY_f);
+  assign raySharedMul_a = (state == RAY_INIT) ? rayOperandX_reg : rayOperandY_reg;
   assign raySharedMul_b = (state == RAY_INIT) ? deltaDistX_f : deltaDistY_f;
 
   logic map_req, result_valid;
@@ -231,6 +239,8 @@ module tt_um_franktype_dda #(
       tile_latched <= 0;
       camera_acc   <= 0;
       camera_mod   <= 0;
+      rayOperandX_reg <= 0;
+      rayOperandY_reg <= 0;
     end else begin
       state <= next_state;
       case (state)
@@ -253,8 +263,14 @@ module tt_um_franktype_dda #(
             default: ;
           endcase
         end
+        DIV_X: begin
+          rayOperandX_reg <= rayOperandX;
+        end
         DIV_X_WAIT: begin
           if (div_done) deltaDistX_f <= fixed_abs(div_q);
+        end
+        DIV_Y: begin
+          rayOperandY_reg <= rayOperandY;
         end
         DIV_Y_WAIT: begin
           if (div_done) deltaDistY_f <= fixed_abs(div_q);
