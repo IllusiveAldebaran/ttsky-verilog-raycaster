@@ -19,15 +19,17 @@ module recip_div #(
   input  logic start,
   input  logic signed [WIDTH-1:0] b,
   output logic signed [WIDTH-1:0] quotient,
-  output logic busy,
   output logic done
 );
   localparam int DIVW = WIDTH + FRACTION_BITS; // width of (numerator << FRACTION_BITS)
   localparam logic signed [WIDTH-1:0] INT_MAX = {1'b0, {(WIDTH-1){1'b1}}};
   localparam logic signed [WIDTH-1:0] INT_MIN = {1'b1, {(WIDTH-1){1'b0}}};
-  // the numerator is always 1.0 in this fixed point format - always
-  // positive, so no sign/magnitude split is needed for it at all.
-  localparam logic unsigned [WIDTH-1:0] NUMERATOR = WIDTH'(1) <<< FRACTION_BITS;
+  // The numerator's shifted dividend {NUMERATOR, FRACTION_BITS'b0} is
+  // always the exact same DIVW-bit value with exactly one set bit, at
+  // position 2*FRACTION_BITS - there's nothing to actually shift/store.
+  // bit_cnt (which the loop already needs, to count iterations) tells us
+  // directly when that one bit should appear, via a plain comparison.
+  localparam int NUMERATOR_BIT_POS = 2*FRACTION_BITS;
 
   logic sign_b;
   logic unsigned [WIDTH-1:0] mag_b;
@@ -35,17 +37,19 @@ module recip_div #(
   assign mag_b  = sign_b ? -b : b;
 
   logic result_sign;
-  logic unsigned [DIVW-1:0] dividend_reg;
   logic unsigned [DIVW-1:0] quotient_reg;
   logic unsigned [WIDTH:0]  mag_b_reg;
   logic signed   [WIDTH+1:0] R;
   logic [$clog2(DIVW)-1:0] bit_cnt;
 
+  logic incoming_bit;
+  assign incoming_bit = (bit_cnt == NUMERATOR_BIT_POS);
+
   // one division step: bring down the next dividend bit, try subtracting
   // the divisor - restore (undo) if that went negative.
   logic signed [WIDTH+1:0] shifted_R;
   logic signed [WIDTH+1:0] trial;
-  assign shifted_R = (R <<< 1) | {{(WIDTH+1){1'b0}}, dividend_reg[DIVW-1]};
+  assign shifted_R = (R <<< 1) | {{(WIDTH+1){1'b0}}, incoming_bit};
   assign trial = shifted_R - {1'b0, mag_b_reg};
 
   // apply the sign back and saturate, same policy as fixed_div
@@ -58,7 +62,6 @@ module recip_div #(
   always_ff @(posedge clk) begin
     if (~rst_n) begin
       state    <= DIV_IDLE;
-      busy     <= 0;
       done     <= 0;
       quotient <= 0;
     end else begin
@@ -71,12 +74,10 @@ module recip_div #(
               done     <= 1;
             end else begin
               result_sign  <= sign_b; // numerator's sign is always 0
-              dividend_reg <= {NUMERATOR, {FRACTION_BITS{1'b0}}};
               mag_b_reg    <= {1'b0, mag_b};
               quotient_reg <= 0;
               R            <= 0;
               bit_cnt      <= DIVW - 1;
-              busy         <= 1;
               state        <= DIV_RUN;
             end
           end
@@ -89,7 +90,6 @@ module recip_div #(
             R            <= shifted_R; // restore: undo the subtraction
             quotient_reg <= {quotient_reg[DIVW-2:0], 1'b0};
           end
-          dividend_reg <= dividend_reg << 1;
           if (bit_cnt == 0) begin
             state <= DIV_DONE;
           end else begin
@@ -103,7 +103,6 @@ module recip_div #(
             quotient <= INT_MIN;
           else
             quotient <= signed_q[WIDTH-1:0];
-          busy  <= 0;
           done  <= 1;
           state <= DIV_IDLE;
         end

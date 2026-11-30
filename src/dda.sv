@@ -112,7 +112,7 @@ module tt_um_franktype_dda #(
   // recip_div bakes that in instead of taking it as a port.
   logic div_start;
   logic signed[15:0] div_b, div_q;
-  logic div_busy, div_done;
+  logic div_done;
   logic div_rst_n;
   assign div_rst_n = rst_n && ena;
   // div_b/div_start assigns are below, right after `state` is declared.
@@ -122,16 +122,15 @@ module tt_um_franktype_dda #(
     .start(div_start),
     .b(div_b),
     .quotient(div_q),
-    .busy(div_busy), .done(div_done)
+    .done(div_done)
   );
 
-  // what direction to step in x or y-direction (either +1 or -1)
-  // TODO Reduce this to one bit later
-  logic signed[1:0] stepX;
-  logic signed[1:0] stepY;
+  // what direction to step in x or y-direction - just the sign, since
+  // the magnitude is always 1.
+  logic stepX_neg, stepY_neg;
 
-  assign stepX = (rayDirX_f < 0) ? -1 : 1;
-  assign stepY = (rayDirY_f < 0) ? -1 : 1;
+  assign stepX_neg = (rayDirX_f < 0);
+  assign stepY_neg = (rayDirY_f < 0);
 
   logic side; //was a NS or a EW wall hit?
   // new thing we're using to keep track of ray walk state
@@ -158,7 +157,9 @@ module tt_um_franktype_dda #(
   logic map_req, result_valid;
   assign map_req      = (state == MAP_REQ_X) || (state == MAP_REQ_Y);
   assign result_valid = (state == RESULT0) || (state == RESULT1) || (state == RESULT2);
-  logic signed[16:0] perpWallDist_f;
+  // only [15:8]/[7:0] are ever sent (RESULT1/RESULT2), so there's no
+  // reason to carry a 17th bit that's always discarded.
+  logic signed[15:0] perpWallDist_f;
   assign perpWallDist_f = (side == 0) ? sideDistX_f - deltaDistX_f : sideDistY_f - deltaDistY_f;
 
   assign uio_out = { 4'b0, result_valid, map_req, 2'b0 };
@@ -257,11 +258,11 @@ module tt_um_franktype_dda #(
         SHOOT: begin
           if (sideDistX_f < sideDistY_f) begin
             sideDistX_f <= sideDistX_f + deltaDistX_f;
-            mapX <= mapX + 9'(stepX);
+            mapX <= stepX_neg ? mapX - 9'd1 : mapX + 9'd1;
             side <= 0;
           end else begin
             sideDistY_f <= sideDistY_f + deltaDistY_f;
-            mapY <= mapY + 9'(stepY);
+            mapY <= stepY_neg ? mapY - 9'd1 : mapY + 9'd1;
             side <= 1;
           end
         end
