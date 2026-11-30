@@ -39,15 +39,15 @@ module tt_um_franktype_dda #(
   //timeunit 1ns;
   //timeprecision 1ns;
 
-  localparam int FRACTION_BITS = 16;
-  localparam logic signed[31:0] FRACTION_DIVISOR = 32'h00010000;
-  localparam logic signed[31:0] planeZ_f = (1 << FRACTION_BITS) / 2;
+  localparam int FRACTION_BITS = 8;
+  localparam logic signed[15:0] FRACTION_DIVISOR = 16'h0100;
+  localparam logic signed[15:0] planeZ_f = (1 << FRACTION_BITS) / 2;
   //fixed_point_t planeX = INT2FIXED(0), planeY = (2 << FRACTION_BITS)/3, planeZ = (1 << FRACTION_BITS) / 2;
-  localparam logic signed[31:0] planeX_f = 0;
-  localparam logic signed[31:0] planeY_f = (2 << FRACTION_BITS) / 3;
+  localparam logic signed[15:0] planeX_f = 0;
+  localparam logic signed[15:0] planeY_f = (2 << FRACTION_BITS) / 3;
   //fixed_point_t dirX = INT2FIXED(-1), dirY = INT2FIXED(0); //initial direction vector
-  logic signed[31:0] dirX_f;
-  logic signed[31:0] dirY_f;
+  logic signed[15:0] dirX_f;
+  logic signed[15:0] dirY_f;
 
   // fixed uio pin roles - each pin always has the same direction, no
   // dynamic direction switching, so there's no bus-contention risk.
@@ -61,21 +61,21 @@ module tt_um_franktype_dda #(
   assign pos_load = uio_in[UIO_POS_LOAD];
 
   // player state, loaded serially via pos_load
-  logic signed[31:0] posX_f, posY_f;
+  logic signed[15:0] posX_f, posY_f;
   logic unsigned[4:0] load_cnt;
 
   // column counter - there are H_DISPLAY horizontal rays, one per column,
   // so this just free-runs 0..H_DISPLAY-1 and wraps, instead of taking col
   // from ui_in.
-  logic signed[31:0] col;
+  logic signed[15:0] col;
 
   // cameraX = fixed_mul(2*FRACTION_DIVISOR, fixed_div(INT2FIXED(col), INT2FIXED(H_DISPLAY))) - FRACTION_DIVISOR;
-  logic signed[31:0] cameraX_f;
+  logic signed[15:0] cameraX_f;
   logic unsigned[15:0] camera_acc;
   logic unsigned[2:0] camera_mod;
-  logic signed[31:0] rayDirX_f, rayDirY_f;
+  logic signed[15:0] rayDirX_f, rayDirY_f;
 
-  assign cameraX_f = (32'(camera_acc) <<< 1) - FRACTION_DIVISOR;
+  assign cameraX_f = (16'(camera_acc) <<< 1) - FRACTION_DIVISOR;
   //assign cameraX_f = fixed_mul(
   //                      2 * FRACTION_DIVISOR,
   //                      fixed_div(col <<< FRACTION_BITS, 32'(H_DISPLAY) <<< FRACTION_BITS)
@@ -89,19 +89,19 @@ module tt_um_franktype_dda #(
   assign rayDirX_f = dirX_f + fixed_mul(planeX_f, cameraX_f);
   assign rayDirY_f = dirY_f + fixed_mul(planeY_f, cameraX_f);
 
-  logic signed[31:0] mapX, mapY;
-  logic signed[31:0] mapX_init, mapY_init;
+  logic signed[15:0] mapX, mapY;
+  logic signed[15:0] mapX_init, mapY_init;
 
   //fixed_point_t sideDistX;
   //fixed_point_t sideDistY;
   //fixed_point_t deltaDistX = (rayDirX == 0) ? 1e30 : fixed_abs(fixed_div(FRACTION_DIVISOR, rayDirX));
   //fixed_point_t deltaDistY = (rayDirY == 0) ? 1e30 : fixed_abs(fixed_div(FRACTION_DIVISOR, rayDirY));
   //fixed_point_t perpWallDist;
-  logic signed[31:0] sideDistX_f, sideDistY_f;
-  logic signed[31:0] deltaDistX_f, deltaDistY_f;
+  logic signed[15:0] sideDistX_f, sideDistY_f;
+  logic signed[15:0] deltaDistX_f, deltaDistY_f;
 
-  assign deltaDistX_f = (rayDirX_f == 0) ? 32'(1<<30) : fixed_abs(fixed_div(FRACTION_DIVISOR, rayDirX_f));
-  assign deltaDistY_f = (rayDirY_f == 0) ? 32'(1<<30) : fixed_abs(fixed_div(FRACTION_DIVISOR, rayDirY_f));
+  assign deltaDistX_f = (rayDirX_f == 0) ? 16'(1<<14) : fixed_abs(fixed_div(FRACTION_DIVISOR, rayDirX_f));
+  assign deltaDistY_f = (rayDirY_f == 0) ? 16'(1<<14) : fixed_abs(fixed_div(FRACTION_DIVISOR, rayDirY_f));
 
   // what direction to step in x or y-direction (either +1 or -1)
   // TODO Reduce this to one bit later
@@ -128,15 +128,14 @@ module tt_um_franktype_dda #(
     IDLE, POS_LOAD,
     RAY_INIT, SHOOT,
     MAP_REQ_X, MAP_REQ_Y, MAP_WAIT, CHECK_HIT,
-    RESULT0, RESULT1, RESULT2, RESULT3, RESULT4
+    RESULT0, RESULT1, RESULT2
   } state_t;
   state_t state, next_state;
 
   logic map_req, result_valid;
   assign map_req      = (state == MAP_REQ_X) || (state == MAP_REQ_Y);
-  assign result_valid = (state == RESULT0) || (state == RESULT1) || (state == RESULT2)
-                       || (state == RESULT3) || (state == RESULT4);
-  logic signed[31:0] perpWallDist_f;
+  assign result_valid = (state == RESULT0) || (state == RESULT1) || (state == RESULT2);
+  logic signed[16:0] perpWallDist_f;
   assign perpWallDist_f = (side == 0) ? sideDistX_f - deltaDistX_f : sideDistY_f - deltaDistY_f;
 
   assign uio_out = { 4'b0, result_valid, map_req, 2'b0 };
@@ -144,7 +143,7 @@ module tt_um_franktype_dda #(
   always_comb begin
     case (state)
       IDLE:      next_state = state_t'(pos_load ? POS_LOAD : RAY_INIT);
-      POS_LOAD:  next_state = state_t'((load_cnt == 5'd15) ? IDLE : POS_LOAD);
+      POS_LOAD:  next_state = state_t'((load_cnt == 5'd7) ? IDLE : POS_LOAD);
       RAY_INIT:  next_state = MAP_REQ_X;
       MAP_REQ_X: next_state = MAP_REQ_Y;
       MAP_REQ_Y: next_state = MAP_WAIT;
@@ -153,9 +152,7 @@ module tt_um_franktype_dda #(
       SHOOT:     next_state = MAP_REQ_X;
       RESULT0:   next_state = RESULT1;
       RESULT1:   next_state = RESULT2;
-      RESULT2:   next_state = RESULT3;
-      RESULT3:   next_state = RESULT4;
-      RESULT4:   next_state = IDLE;
+      RESULT2:   next_state = IDLE;
       default:   next_state = IDLE;
     endcase
   end
@@ -167,10 +164,8 @@ module tt_um_franktype_dda #(
   assign uo_out = (state == MAP_REQ_X) ? mapX_byte :
                   (state == MAP_REQ_Y) ? mapY_byte :
                   (state == RESULT0)   ? {3'b0, tile_latched, side} :
-                  (state == RESULT1)   ? perpWallDist_f[31:24] :
-                  (state == RESULT2)   ? perpWallDist_f[23:16] :
-                  (state == RESULT3)   ? perpWallDist_f[15:8] :
-                  (state == RESULT4)   ? perpWallDist_f[7:0] :
+                  (state == RESULT1)   ? perpWallDist_f[15:8] :
+                  (state == RESULT2)   ? perpWallDist_f[7:0] :
                   8'b0;
 
   // logic fsm logic
@@ -203,22 +198,14 @@ module tt_um_franktype_dda #(
         POS_LOAD: begin
           load_cnt <= load_cnt + 4'd1;
           case (load_cnt)
-            5'd0: posX_f[31:24] <= ui_in;
-            5'd1: posX_f[23:16] <= ui_in;
-            5'd2: posX_f[15:8]  <= ui_in;
-            5'd3: posX_f[7:0]   <= ui_in;
-            5'd4: posY_f[31:24] <= ui_in;
-            5'd5: posY_f[23:16] <= ui_in;
-            5'd6: posY_f[15:8]  <= ui_in;
-            5'd7: posY_f[7:0]   <= ui_in;
-            5'd8: dirX_f[31:24] <= ui_in;
-            5'd9: dirX_f[23:16] <= ui_in;
-            5'd10: dirX_f[15:8]  <= ui_in;
-            5'd11: dirX_f[7:0]   <= ui_in;
-            5'd12: dirY_f[31:24] <= ui_in;
-            5'd13: dirY_f[23:16] <= ui_in;
-            5'd14: dirY_f[15:8]  <= ui_in;
-            5'd15: dirY_f[7:0]   <= ui_in;
+            5'd0: posX_f[15:8]  <= ui_in;
+            5'd1: posX_f[7:0]   <= ui_in;
+            5'd2: posY_f[15:8]  <= ui_in;
+            5'd3: posY_f[7:0]   <= ui_in;
+            5'd4: dirX_f[15:8]  <= ui_in;
+            5'd5: dirX_f[7:0]   <= ui_in;
+            5'd6: dirY_f[15:8]  <= ui_in;
+            5'd7: dirY_f[7:0]   <= ui_in;
             default: ;
           endcase
         end
@@ -236,29 +223,29 @@ module tt_um_franktype_dda #(
         SHOOT: begin
           if (sideDistX_f < sideDistY_f) begin
             sideDistX_f <= sideDistX_f + deltaDistX_f;
-            mapX <= mapX + 32'(stepX);
+            mapX <= mapX + 16'(stepX);
             side <= 0;
           end else begin
             sideDistY_f <= sideDistY_f + deltaDistY_f;
-            mapY <= mapY + 32'(stepY);
+            mapY <= mapY + 16'(stepY);
             side <= 1;
           end
         end
         MAP_WAIT: begin
           tile_latched <= ui_in[3:0];
         end
-        RESULT4: begin
+        RESULT2: begin
           if (col == H_DISPLAY-1) begin
             col <= 0;
             camera_acc <= 0;
             camera_mod <= 0;
           end else begin
             col <= col + 1;
-            camera_acc <= camera_acc + ((camera_mod == 2 || camera_mod == 4) ? 16'd103 : 16'd102);
-            camera_mod <= (camera_mod == 3'd5) ? 0: camera_mod + 1;
+            camera_acc <= camera_acc + ((camera_mod == 2 || camera_mod == 4) ? 16'd1 : 16'd0);
+            camera_mod <= (camera_mod == 3'd4) ? 0: camera_mod + 1;
           end
         end
-        default: ; // MAP_REQ_X/Y, CHECK_HIT, RESULT0-3 : nothing to register
+        default: ; // MAP_REQ_X/Y, CHECK_HIT, RESULT0-1 : nothing to register
       endcase
     end
   end
