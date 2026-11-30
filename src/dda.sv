@@ -11,6 +11,7 @@
 // drawWall() is not performed here - its arguments are produced as
 // registered outputs, strobed by `done`, for a downstream drawing module.
 `include "fixed.sv"
+`include "seq_div.sv"
 
 module tt_um_franktype_dda #(
   parameter H_DISPLAY = 640, // DO NOT CHANGE THESE. These will be synthesized in hw
@@ -98,10 +99,28 @@ module tt_um_franktype_dda #(
   //fixed_point_t deltaDistY = (rayDirY == 0) ? 1e30 : fixed_abs(fixed_div(FRACTION_DIVISOR, rayDirY));
   //fixed_point_t perpWallDist;
   logic signed[15:0] sideDistX_f, sideDistY_f;
+  // deltaDistX_f/deltaDistY_f are now registers, latched from seq_div's
+  // result once per column (see DIV_X_WAIT/DIV_Y_WAIT below) instead of
+  // a continuous combinational divide.
   logic signed[15:0] deltaDistX_f, deltaDistY_f;
 
-  assign deltaDistX_f = (rayDirX_f == 0) ? 16'(1<<14) : fixed_abs(fixed_div(FRACTION_DIVISOR, rayDirX_f));
-  assign deltaDistY_f = (rayDirY_f == 0) ? 16'(1<<14) : fixed_abs(fixed_div(FRACTION_DIVISOR, rayDirY_f));
+  // one shared sequential divider, time-multiplexed between X and Y so we
+  // only pay for one divider's worth of area instead of two.
+  logic div_start;
+  logic signed[15:0] div_a, div_b, div_q;
+  logic div_busy, div_done;
+  logic div_rst_n;
+  assign div_rst_n = rst_n && ena;
+  assign div_a     = FRACTION_DIVISOR;
+  // div_b/div_start assigns are below, right after `state` is declared.
+
+  seq_div #(.WIDTH(16), .FRACTION_BITS(FRACTION_BITS)) u_seq_div (
+    .clk(clk), .rst_n(div_rst_n),
+    .start(div_start),
+    .a(div_a), .b(div_b),
+    .quotient(div_q),
+    .busy(div_busy), .done(div_done)
+  );
 
   // what direction to step in x or y-direction (either +1 or -1)
   // TODO Reduce this to one bit later
@@ -126,11 +145,15 @@ module tt_um_franktype_dda #(
   // FSM mixed of logic input and a DDA Ray
   typedef enum logic[3:0] {
     IDLE, POS_LOAD,
+    DIV_X, DIV_X_WAIT, DIV_Y, DIV_Y_WAIT,
     RAY_INIT, SHOOT,
     MAP_REQ_X, MAP_REQ_Y, MAP_WAIT, CHECK_HIT,
     RESULT0, RESULT1, RESULT2
   } state_t;
   state_t state, next_state;
+
+  assign div_b     = (state == DIV_Y || state == DIV_Y_WAIT) ? rayDirY_f : rayDirX_f;
+  assign div_start = (state == DIV_X) || (state == DIV_Y);
 
   logic map_req, result_valid;
   assign map_req      = (state == MAP_REQ_X) || (state == MAP_REQ_Y);
@@ -142,8 +165,12 @@ module tt_um_franktype_dda #(
 
   always_comb begin
     case (state)
-      IDLE:      next_state = state_t'(pos_load ? POS_LOAD : RAY_INIT);
+      IDLE:      next_state = state_t'(pos_load ? POS_LOAD : DIV_X);
       POS_LOAD:  next_state = state_t'((load_cnt == 5'd7) ? IDLE : POS_LOAD);
+      DIV_X:      next_state = DIV_X_WAIT;
+      DIV_X_WAIT: next_state = state_t'(div_done ? DIV_Y : DIV_X_WAIT);
+      DIV_Y:      next_state = DIV_Y_WAIT;
+      DIV_Y_WAIT: next_state = state_t'(div_done ? RAY_INIT : DIV_Y_WAIT);
       RAY_INIT:  next_state = MAP_REQ_X;
       MAP_REQ_X: next_state = MAP_REQ_Y;
       MAP_REQ_Y: next_state = MAP_WAIT;
@@ -183,6 +210,8 @@ module tt_um_franktype_dda #(
       mapY         <= 0;
       sideDistX_f  <= 0;
       sideDistY_f  <= 0;
+      deltaDistX_f <= 0;
+      deltaDistY_f <= 0;
       side         <= 0;
       tile_latched <= 0;
       camera_acc   <= 0;
@@ -208,6 +237,12 @@ module tt_um_franktype_dda #(
             5'd7: dirY_f[7:0]   <= ui_in;
             default: ;
           endcase
+        end
+        DIV_X_WAIT: begin
+          if (div_done) deltaDistX_f <= fixed_abs(div_q);
+        end
+        DIV_Y_WAIT: begin
+          if (div_done) deltaDistY_f <= fixed_abs(div_q);
         end
         RAY_INIT: begin
           mapX <= mapX_init;
@@ -245,7 +280,7 @@ module tt_um_franktype_dda #(
             camera_mod <= (camera_mod == 3'd4) ? 0: camera_mod + 1;
           end
         end
-        default: ; // MAP_REQ_X/Y, CHECK_HIT, RESULT0-1 : nothing to register
+        default: ; // DIV_X/Y, MAP_REQ_X/Y, CHECK_HIT, RESULT0-1 : nothing to register
       endcase
     end
   end
