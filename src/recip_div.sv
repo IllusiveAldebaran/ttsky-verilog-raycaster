@@ -1,35 +1,37 @@
 // This file is public domain, it can be freely copied without restrictions.
 // SPDX-License-Identifier: CC0-1.0
 
-// Sequential (restoring) signed division, one quotient bit per cycle,
-// instead of a single big combinational divider. Mirrors fixed_div()'s
-// semantics from fixed.sv: result = (a << FRACTION_BITS) / b, saturated
-// to the signed WIDTH-bit range.
-module seq_div #(
+// Sequential (restoring) reciprocal: result = (1.0 << FRACTION_BITS) / b,
+// saturated to the signed WIDTH-bit range. One quotient bit per cycle.
+//
+// This is seq_div.sv specialized for dda.sv's only actual call shape -
+// the numerator is always exactly FRACTION_DIVISOR (1.0 in this fixed
+// point format), never a variable. That lets the whole sign/magnitude
+// dance on the numerator collapse to nothing: no sign_a, no mag_a
+// conditional-negate, no XOR to combine two signs - the dividend is
+// always the same fixed bit pattern and the result's sign is just b's.
+module recip_div #(
   parameter int WIDTH = 16,
   parameter int FRACTION_BITS = 8
 )(
   input  logic clk,
   input  logic rst_n,
   input  logic start,
-  input  logic signed [WIDTH-1:0] a,
   input  logic signed [WIDTH-1:0] b,
   output logic signed [WIDTH-1:0] quotient,
   output logic busy,
   output logic done
 );
-  localparam int DIVW = WIDTH + FRACTION_BITS; // width of (a << FRACTION_BITS)
+  localparam int DIVW = WIDTH + FRACTION_BITS; // width of (numerator << FRACTION_BITS)
   localparam logic signed [WIDTH-1:0] INT_MAX = {1'b0, {(WIDTH-1){1'b1}}};
   localparam logic signed [WIDTH-1:0] INT_MIN = {1'b1, {(WIDTH-1){1'b0}}};
+  // the numerator is always 1.0 in this fixed point format - always
+  // positive, so no sign/magnitude split is needed for it at all.
+  localparam logic unsigned [WIDTH-1:0] NUMERATOR = WIDTH'(1) <<< FRACTION_BITS;
 
-  // sign/magnitude split - divide unsigned, reapply sign at the end.
-  // mag_a/mag_b are unsigned so -32768's magnitude (32768) fits cleanly,
-  // unlike fixed_abs's signed result which overflowed on that exact value.
-  logic sign_a, sign_b;
-  logic unsigned [WIDTH-1:0] mag_a, mag_b;
-  assign sign_a = a[WIDTH-1];
+  logic sign_b;
+  logic unsigned [WIDTH-1:0] mag_b;
   assign sign_b = b[WIDTH-1];
-  assign mag_a  = sign_a ? -a : a;
   assign mag_b  = sign_b ? -b : b;
 
   logic result_sign;
@@ -65,11 +67,11 @@ module seq_div #(
         DIV_IDLE: begin
           if (start) begin
             if (b == 0) begin
-              quotient <= (a >= 0) ? INT_MAX : INT_MIN;
+              quotient <= INT_MAX; // numerator is always positive
               done     <= 1;
             end else begin
-              result_sign  <= sign_a ^ sign_b;
-              dividend_reg <= {mag_a, {FRACTION_BITS{1'b0}}};
+              result_sign  <= sign_b; // numerator's sign is always 0
+              dividend_reg <= {NUMERATOR, {FRACTION_BITS{1'b0}}};
               mag_b_reg    <= {1'b0, mag_b};
               quotient_reg <= 0;
               R            <= 0;
