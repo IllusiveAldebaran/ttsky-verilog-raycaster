@@ -2,9 +2,9 @@
 
 Offloads some of the raycasting logic onto chip. Based on [Lode's Raycasting Tutorial](<https://lodev.org/cgtutor/raycasting.html>).
 
-![image](./docs/full_frame_1.ppm)
-![image](./docs/full_frame_2.ppm)
-![image](./docs/full_frame_3.ppm)
+![image](/docs/full_frame_1.png)
+![image](/docs/full_frame_2.png)
+![image](/docs/full_frame_3.png)
 
 
 # Tiny Tapeout Verilog Project Template
