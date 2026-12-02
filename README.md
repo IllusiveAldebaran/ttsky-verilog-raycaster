@@ -1,5 +1,12 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
+Offloads some of the raycasting logic onto chip. Based on [Lode's Raycasting Tutorial](<https://lodev.org/cgtutor/raycasting.html>).
+
+![image](./docs/full_frame_1.ppm)
+![image](./docs/full_frame_2.ppm)
+![image](./docs/full_frame_3.ppm)
+
+
 # Tiny Tapeout Verilog Project Template
 
 - [Read the documentation for project](docs/info.md)

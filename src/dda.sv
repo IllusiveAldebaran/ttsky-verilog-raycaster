@@ -11,8 +11,7 @@
 // drawWall() is not performed here - its arguments are produced as
 // registered outputs, strobed by `done`, for a downstream drawing module.
 `include "fixed.sv"
-`include "recip_div.sv"
-`include "seq_mul.sv"
+`include "seq_alu.sv"
 
 module tt_um_franktype_dda #(
   parameter H_DISPLAY = 640, // DO NOT CHANGE THESE. These will be synthesized in hw
@@ -47,8 +46,11 @@ module tt_um_franktype_dda #(
   localparam logic signed[15:0] planeX_f = 0;
   localparam logic signed[15:0] planeY_f = (2 << FRACTION_BITS) / 3;
   //fixed_point_t dirX = INT2FIXED(-1), dirY = INT2FIXED(0); //initial direction vector
-  logic signed[15:0] dirX_f;
-  logic signed[15:0] dirY_f;
+  // dirX_f/dirY_f are unit direction components, always in [-1.0, 1.0] in
+  // this Q8.8 format - +-256 needs 10 signed bits (9 isn't enough: +256
+  // doesn't fit in signed 9-bit range), not the full 16-bit word.
+  logic signed[9:0] dirX_f;
+  logic signed[9:0] dirY_f;
 
   // fixed uio pin roles - each pin always has the same direction, no
   // dynamic direction switching, so there's no bus-contention risk.
@@ -107,43 +109,32 @@ module tt_um_franktype_dda #(
   // a continuous combinational divide.
   logic signed[15:0] deltaDistX_f, deltaDistY_f;
 
-  // one shared sequential divider, time-multiplexed between X and Y so we
-  // only pay for one divider's worth of area instead of two. The
-  // numerator is always FRACTION_DIVISOR here, never a variable, so
-  // recip_div bakes that in instead of taking it as a port.
-  logic div_start;
-  logic signed[15:0] div_b, div_q;
-  logic div_done;
-  logic div_rst_n;
-  assign div_rst_n = rst_n && ena;
-  // div_b/div_start assigns are below, right after `state` is declared.
+  // one shared sequential divide/multiply unit, time-multiplexed between
+  // DIV_X/DIV_Y (divide) and RAY_INIT/RAY_INIT2 (multiply) - those pairs of
+  // states never overlap, so one seq_alu instance covers all four instead
+  // of a separate recip_div and seq_mul each paying for their own shift
+  // registers. The numerator on the divide side is always FRACTION_DIVISOR,
+  // never a variable, so seq_alu bakes that in instead of taking it as a
+  // port.
+  logic alu_op; // 0 = multiply, 1 = divide
+  logic alu_start, alu_done;
+  logic unsigned[8:0] alu_a;
+  logic signed[15:0] alu_mul_b, alu_div_b, alu_result;
+  logic alu_rst_n;
+  assign alu_rst_n = rst_n && ena;
+  // alu_op/alu_start/alu_a/alu_mul_b/alu_div_b assigns are below, right
+  // after `state` is declared.
 
-  recip_div #(.WIDTH(16), .FRACTION_BITS(FRACTION_BITS)) u_recip_div (
-    .clk(clk), .rst_n(div_rst_n),
-    .start(div_start),
-    .b(div_b),
-    .quotient(div_q),
-    .done(div_done)
+  seq_alu #(.WIDTH(16), .FRACTION_BITS(FRACTION_BITS), .A_BITS(9), .DIVISOR_BITS(9)) u_seq_alu (
+    .clk(clk), .rst_n(alu_rst_n),
+    .start(alu_start),
+    .op(alu_op),
+    .a(alu_a),
+    .mul_b(alu_mul_b),
+    .div_b(alu_div_b),
+    .result(alu_result),
+    .done(alu_done)
   );
-
-  // one sequential multiplier shared between sideDistX_f and sideDistY_f's
-  // RAY_INIT setup - split across RAY_INIT/RAY_INIT2 (each now with its own
-  // _WAIT state since the multiply takes multiple cycles) since they can't
-  // both use it in the same cycle anymore.
-  logic signed[15:0] raySharedMul_a, raySharedMul_b, raySharedMul_result;
-  logic raySharedMul_start, raySharedMul_done;
-  logic raySharedMul_rst_n;
-  assign raySharedMul_rst_n = rst_n && ena;
-
-  seq_mul #(.WIDTH(16), .FRACTION_BITS(FRACTION_BITS), .A_BITS(9)) u_seq_mul (
-    .clk(clk), .rst_n(raySharedMul_rst_n),
-    .start(raySharedMul_start),
-    .a(raySharedMul_a[8:0]),
-    .b(raySharedMul_b),
-    .product(raySharedMul_result),
-    .done(raySharedMul_done)
-  );
-  // raySharedMul_a/raySharedMul_b/raySharedMul_start assigns are below, right after `state` is declared.
 
   // what direction to step in x or y-direction - just the sign, since
   // the magnitude is always 1.
@@ -171,16 +162,20 @@ module tt_um_franktype_dda #(
   } state_t;
   state_t state, next_state;
 
-  assign div_b     = (state == DIV_Y || state == DIV_Y_WAIT) ? rayDirY_f : rayDirX_f;
-  assign div_start = (state == DIV_X) || (state == DIV_Y);
+  assign alu_op    = (state == DIV_X) || (state == DIV_X_WAIT) || (state == DIV_Y) || (state == DIV_Y_WAIT);
+  assign alu_start = (state == DIV_X) || (state == DIV_Y) || (state == RAY_INIT) || (state == RAY_INIT2);
 
+  assign alu_div_b = (state == DIV_Y || state == DIV_Y_WAIT) ? rayDirY_f : rayDirX_f;
+
+  logic signed[15:0] raySharedMul_a, raySharedMul_b;
   assign raySharedMul_a = (state == RAY_INIT || state == RAY_INIT_WAIT) ?
                             ((rayDirX_f < 0) ? posX_f - cast_int2fix(mapX_init)
                                               : cast_int2fix(mapX_init + 1) - posX_f) :
                             ((rayDirY_f < 0) ? posY_f - cast_int2fix(mapY_init)
                                               : cast_int2fix(mapY_init + 1) - posY_f);
   assign raySharedMul_b = (state == RAY_INIT || state == RAY_INIT_WAIT) ? deltaDistX_f : deltaDistY_f;
-  assign raySharedMul_start = (state == RAY_INIT) || (state == RAY_INIT2);
+  assign alu_a     = raySharedMul_a[8:0];
+  assign alu_mul_b = raySharedMul_b;
 
   logic map_req, result_valid;
   assign map_req      = (state == MAP_REQ_X) || (state == MAP_REQ_Y);
@@ -197,13 +192,13 @@ module tt_um_franktype_dda #(
       IDLE:      next_state = state_t'(pos_load ? POS_LOAD : DIV_X);
       POS_LOAD:  next_state = state_t'((load_cnt == 3'd7) ? IDLE : POS_LOAD);
       DIV_X:      next_state = DIV_X_WAIT;
-      DIV_X_WAIT: next_state = state_t'(div_done ? DIV_Y : DIV_X_WAIT);
+      DIV_X_WAIT: next_state = state_t'(alu_done ? DIV_Y : DIV_X_WAIT);
       DIV_Y:      next_state = DIV_Y_WAIT;
-      DIV_Y_WAIT: next_state = state_t'(div_done ? RAY_INIT : DIV_Y_WAIT);
+      DIV_Y_WAIT: next_state = state_t'(alu_done ? RAY_INIT : DIV_Y_WAIT);
       RAY_INIT:       next_state = RAY_INIT_WAIT;
-      RAY_INIT_WAIT:  next_state = state_t'(raySharedMul_done ? RAY_INIT2 : RAY_INIT_WAIT);
+      RAY_INIT_WAIT:  next_state = state_t'(alu_done ? RAY_INIT2 : RAY_INIT_WAIT);
       RAY_INIT2:      next_state = RAY_INIT2_WAIT;
-      RAY_INIT2_WAIT: next_state = state_t'(raySharedMul_done ? MAP_REQ_X : RAY_INIT2_WAIT);
+      RAY_INIT2_WAIT: next_state = state_t'(alu_done ? MAP_REQ_X : RAY_INIT2_WAIT);
       MAP_REQ_X: next_state = MAP_REQ_Y;
       MAP_REQ_Y: next_state = CHECK_HIT;
       CHECK_HIT: next_state = state_t'((ui_in[3:0] != 0) ? RESULT0 : SHOOT); // ui_in[3:0] is stored in tile_latch one cycle later
@@ -262,18 +257,22 @@ module tt_um_franktype_dda #(
             3'd1: posX_f[7:0]   <= ui_in;
             3'd2: posY_f[15:8]  <= ui_in;
             3'd3: posY_f[7:0]   <= ui_in;
-            3'd4: dirX_f[15:8]  <= ui_in;
+            // still 2 incoming bytes each (unchanged host protocol), but
+            // only the low 2 bits of the high byte are kept - the rest are
+            // guaranteed sign-extension padding for any dirX_f/dirY_f
+            // that's actually in range.
+            3'd4: dirX_f[9:8]   <= ui_in[1:0];
             3'd5: dirX_f[7:0]   <= ui_in;
-            3'd6: dirY_f[15:8]  <= ui_in;
+            3'd6: dirY_f[9:8]   <= ui_in[1:0];
             3'd7: dirY_f[7:0]   <= ui_in;
             default: ;
           endcase
         end
         DIV_X_WAIT: begin
-          if (div_done) deltaDistX_f <= fixed_abs(div_q);
+          if (alu_done) deltaDistX_f <= fixed_abs(alu_result);
         end
         DIV_Y_WAIT: begin
-          if (div_done) deltaDistY_f <= fixed_abs(div_q);
+          if (alu_done) deltaDistY_f <= fixed_abs(alu_result);
         end
         RAY_INIT: begin
           mapX <= 9'(mapX_init);
@@ -281,10 +280,10 @@ module tt_um_franktype_dda #(
           side <= 0;
         end
         RAY_INIT_WAIT: begin
-          if (raySharedMul_done) sideDistX_f <= raySharedMul_result;
+          if (alu_done) sideDistX_f <= alu_result;
         end
         RAY_INIT2_WAIT: begin
-          if (raySharedMul_done) sideDistY_f <= raySharedMul_result;
+          if (alu_done) sideDistY_f <= alu_result;
         end
         SHOOT: begin
           if (sideDistX_f < sideDistY_f) begin

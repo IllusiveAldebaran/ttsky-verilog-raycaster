@@ -5,7 +5,7 @@ project:
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
   description:  "Offloads Digital Differential Analysis to chip."      # One line description of what your project does
   language:     "SystemVerilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     0       # Clock frequency in Hz (or 0 if not applicable)
+  clock_hz:     33250000      # Clock frequency in Hz (or 0 if not applicable)
 
   # How many tiles your design occupies? A single tile is about 167x108 uM.
   tiles: "1x2"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2 or 8x2
@@ -24,30 +24,30 @@ project:
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: ""
-  ui[1]: ""
-  ui[2]: ""
-  ui[3]: ""
-  ui[4]: ""
-  ui[5]: ""
-  ui[6]: ""
-  ui[7]: ""
+  ui[0]: "posX_f[0/8] /posY_f[0/8] /dirX_f[0/8] /dirY_f[0/8] /tile_latched"
+  ui[1]: "posX_f[1/9] /posY_f[1/9] /dirX_f[1/9] /dirY_f[1/9] /tile_latched"
+  ui[2]: "posX_f[2/10]/posY_f[2/10]/dirX_f[2/10]/dirY_f[2/10]/tile_latched"
+  ui[3]: "posX_f[3/11]/posY_f[3/11]/dirX_f[3/11]/dirY_f[3/11]/tile_latched"
+  ui[4]: "posX_f[4/12]/posY_f[4/12]/dirX_f[4/12]/dirY_f[4/12]/"
+  ui[5]: "posX_f[5/13]/posY_f[5/13]/dirX_f[5/13]/dirY_f[5/13]/"
+  ui[6]: "posX_f[6/14]/posY_f[6/14]/dirX_f[6/14]/dirY_f[6/14]/"
+  ui[7]: "posX_f[7/15]/posY_f[7/15]/dirX_f[7/15]/dirY_f[7/15]/"
 
   # Outputs
-  uo[0]: ""
-  uo[1]: ""
-  uo[2]: ""
-  uo[3]: ""
-  uo[4]: ""
-  uo[5]: ""
-  uo[6]: ""
-  uo[7]: ""
+  uo[0]: "mapX[0]/mapY[0]/hit         /perpWallDist_f[0/8] "
+  uo[1]: "mapX[1]/mapY[1]/tile_latched/perpWallDist_f[1/9] "
+  uo[2]: "mapX[2]/mapY[2]/tile_latched/perpWallDist_f[2/10]"
+  uo[3]: "mapX[3]/mapY[3]/tile_latched/perpWallDist_f[3/11]"
+  uo[4]: "mapX[4]/mapY[4]/tile_latched/perpWallDist_f[4/12]"
+  uo[5]: "mapX[5]/mapY[5]/            /perpWallDist_f[5/13]"
+  uo[6]: "mapX[6]/mapY[6]/            /perpWallDist_f[6/14]"
+  uo[7]: "mapX[7]/mapY[7]/            /perpWallDist_f[7/15]"
 
   # Bidirectional pins
-  uio[0]: ""
-  uio[1]: ""
-  uio[2]: ""
-  uio[3]: ""
+  uio[0]: "pos_load (in)"
+  uio[1]: "map_req (out)"
+  uio[2]: "result_valid (out)"
+  uio[3]: "N/A"
   uio[4]: ""
   uio[5]: ""
   uio[6]: ""
