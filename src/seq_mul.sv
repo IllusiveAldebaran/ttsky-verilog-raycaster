@@ -28,16 +28,19 @@ module seq_mul #(
   localparam int PRODW = A_BITS + WIDTH; // width of the full unsigned product
 
   logic unsigned [PRODW-1:0] acc;
-  logic signed [WIDTH-1:0] b_saved;
+  logic unsigned [PRODW-1:0] b_shifted;
   logic [$clog2(A_BITS)-1:0] bit_cnt;
 
   logic multiplier_i0, multiplier_i1, multiplier_i2;
-  logic booth_single, booth_double, booth_neg;
+  logic booth_single, booth_double, booth_neg, booth_active;
   assign booth_single = multiplier_i0^multiplier_i1;
   assign booth_double = ~(multiplier_i0^multiplier_i1)&(multiplier_i1^multiplier_i2);
   assign booth_neg    = multiplier_i2;
-  logic unsigned [PRODW-1:0] partial_product;
+  assign booth_active = booth_single | booth_double;
 
+  logic unsigned [PRODW-1:0] booth_mag;
+  logic unsigned [PRODW-1:0] partial_product;
+  logic partial_carry;
 
   typedef enum logic[1:0] {MUL_IDLE, MUL_RUN, MUL_DONE} mul_state_t;
   mul_state_t state;
@@ -46,11 +49,17 @@ module seq_mul #(
     multiplier_i0 = (bit_cnt == 0) ? 1'b0 : a[bit_cnt - 1];
     multiplier_i1 = a[bit_cnt];
     multiplier_i2 = (bit_cnt == A_BITS-1) ? 1'b0 : a[bit_cnt+1];
-    if (booth_double | booth_single) begin// mutually exclusive anyways
-      partial_product = (booth_neg ? -(PRODW'(b_saved)) : PRODW'(b_saved)) << (bit_cnt + 1'(booth_double));
-    end else begin
-      partial_product = PRODW'(0);
-    end
+
+    // the x2^bit_cnt part is already baked into b_shifted itself (it's
+    // shifted left by 2 every cycle below) - "double" only ever needs one
+    // more fixed 1-bit shift on top of that, not a variable-amount shifter
+    booth_mag = booth_double ? (b_shifted << 1) : b_shifted;
+
+    // invert + carry-in instead of a separate two's-complement negate:
+    // acc + ~mag + 1 == acc - mag, reusing the accumulate adder's carry-in
+    // pin instead of a second adder just to negate booth_mag first
+    partial_product = booth_active ? (booth_neg ? ~booth_mag : booth_mag) : '0;
+    partial_carry    = booth_active & booth_neg;
   end
 
   always_ff @(posedge clk) begin
@@ -64,13 +73,14 @@ module seq_mul #(
         MUL_IDLE: begin
           if (start) begin
             acc       <= 0;
-            b_saved <= PRODW'(b);
+            b_shifted <= PRODW'(b);
             bit_cnt   <= 0;
             state     <= MUL_RUN;
           end
         end
         MUL_RUN: begin
-          acc <= acc + partial_product;
+          acc       <= acc + partial_product + partial_carry;
+          b_shifted <= b_shifted << 2;
           if (bit_cnt == A_BITS-1) begin
             state <= MUL_DONE;
           end else begin
