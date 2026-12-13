@@ -28,11 +28,30 @@ module seq_mul #(
   localparam int PRODW = A_BITS + WIDTH; // width of the full unsigned product
 
   logic unsigned [PRODW-1:0] acc;
-  logic unsigned [PRODW-1:0] b_shifted;
+  logic signed [WIDTH-1:0] b_saved;
   logic [$clog2(A_BITS)-1:0] bit_cnt;
+
+  logic multiplier_i0, multiplier_i1, multiplier_i2;
+  logic booth_single, booth_double, booth_neg;
+  assign booth_single = multiplier_i0^multiplier_i1;
+  assign booth_double = ~(multiplier_i0^multiplier_i1)&(multiplier_i1^multiplier_i2);
+  assign booth_neg    = multiplier_i2;
+  logic unsigned [PRODW-1:0] partial_product;
+
 
   typedef enum logic[1:0] {MUL_IDLE, MUL_RUN, MUL_DONE} mul_state_t;
   mul_state_t state;
+
+  always_comb begin
+    multiplier_i0 = (bit_cnt == 0) ? 1'b0 : a[bit_cnt - 1];
+    multiplier_i1 = a[bit_cnt];
+    multiplier_i2 = (bit_cnt == A_BITS-1) ? 1'b0 : a[bit_cnt+1];
+    if (booth_double | booth_single) begin// mutually exclusive anyways
+      partial_product = (booth_neg ? -(PRODW'(b_saved)) : PRODW'(b_saved)) << (bit_cnt + 1'(booth_double));
+    end else begin
+      partial_product = PRODW'(0);
+    end
+  end
 
   always_ff @(posedge clk) begin
     if (~rst_n) begin
@@ -45,18 +64,17 @@ module seq_mul #(
         MUL_IDLE: begin
           if (start) begin
             acc       <= 0;
-            b_shifted <= PRODW'(b);
+            b_saved <= PRODW'(b);
             bit_cnt   <= 0;
             state     <= MUL_RUN;
           end
         end
         MUL_RUN: begin
-          if (a[bit_cnt]) acc <= acc + b_shifted;
-          b_shifted <= b_shifted << 1;
+          acc <= acc + partial_product;
           if (bit_cnt == A_BITS-1) begin
             state <= MUL_DONE;
           end else begin
-            bit_cnt <= bit_cnt + 1;
+            bit_cnt <= bit_cnt + 2;
           end
         end
         MUL_DONE: begin
